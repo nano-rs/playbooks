@@ -1,6 +1,6 @@
 # nano Playbooks
 
-Official playbook library for [nano](https://nanos.sh) — Markdown + slash-command format that analysts can sync, fork, and customize.
+Official playbook library for [nano](https://nanos.sh): Markdown + slash-command format that analysts can sync, fork, and customize.
 
 ## Usage
 
@@ -30,13 +30,13 @@ Add this repository in nano:
 
 Each playbook is a single `.md` file with YAML frontmatter describing metadata and a body written as Markdown with `/slash-commands` for each investigative step. The parser turns that body into a step tree the nano agent can execute.
 
-**Filename convention:** `{category}/{slug}.md` — e.g. `identity/credential_reuse.md`.
+**Filename convention:** `{category}/{slug}.md` (for example `identity/credential_reuse.md`).
 
 ### Full example
 
 ```markdown
 ---
-title: "Credential reuse — offboarded / dormant account"
+title: "Credential reuse: offboarded / dormant account"
 subtitle: "Attacker using old credentials for a user who has since left or gone inactive"
 category: identity
 owner: "team · soc-leads"
@@ -109,12 +109,12 @@ Step kinds exposed by the slash syntax:
 
 | Kind | Purpose |
 |------|---------|
-| `/query` | nano search query — agent runs on open, result inlines into the case |
+| `/query` | nano search query; agent runs on open and inlines the result into the case |
 | `/pivot` | Entity expansion (same primitive as PIVT) |
 | `/enrichment` | Third-party lookup (WHOIS, VT, HR, IdP, etc.) |
 | `/decision` | Human yes/no/other, with a required note on configurable options |
 | `/action` | Mutates the case or external system (assign, escalate, containment) |
-| `/review` | "Look at this" — human ticks when read |
+| `/review` | "Look at this" checkpoint; human ticks when read |
 | `/note` | Inline guidance / playbook author commentary (not executed) |
 
 A step block looks like:
@@ -130,15 +130,15 @@ The indented body is a YAML-ish param bag the renderer reads.
 
 ## Promoted playbooks
 
-Several stock playbooks are marked as **promoted** in the nano UI — they surface first in the picker because they have high attach/complete rates across deployments. Current promoted set: `credential_reuse`, `login_spray`, `malware_detection`, `ransomware_precursor`, `exposed_credential`, `phish_reported`, `bec_wire_fraud`. Promotion is a runtime stat managed by nano — it is not carried in the playbook file itself.
+Several stock playbooks are marked as **promoted** in the nano UI, so they surface first in the picker based on high attach/complete rates across deployments. Current promoted set: `credential_reuse`, `login_spray`, `malware_detection`, `ransomware_precursor`, `exposed_credential`, `phish_reported`, `bec_wire_fraud`. Promotion is a runtime stat managed by nano and is not carried in the playbook file itself.
 
 ## Contributing
 
 1. Fork this repository
-2. Add a playbook following the format above — put it in the category folder that best fits the investigation surface
+2. Add a playbook following the format above in the category folder that best fits the investigation surface
 3. Dry-run the playbook against real cases in your tenant before submitting
 4. Submit a pull request
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
