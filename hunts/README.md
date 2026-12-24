@@ -66,7 +66,7 @@ pivots:
     query: 'class_uid=3002 | stats count, dc(user.name) AS users by logon_type_id'
   - name: interactive_service_logons
     role: discovery
-    query: 'class_uid=3002 status="Success" logon_type_id IN (2,10,11) user.name=svc* | stats count, dc(src_endpoint.ip) AS sources by user.name, dst_endpoint.hostname | sort -count | head 100'
+    query: 'class_uid=3002 status_id=1 logon_type_id IN (2,10,11) user.name=svc* | stats count, dc(src_endpoint.ip) AS sources by user.name, dst_endpoint.hostname | sort -count | head 100'
     scorer:
       method: rare
       field: user.name
@@ -104,26 +104,28 @@ Up to 12 per hunt (stock hunts use 3 to 7). Each pivot is a deterministic query 
 |---|---|---|
 | `name` | yes | Unique in the file, 1 to 64 characters of `a-z`, `0-9`, `_`, `-`. |
 | `role` | yes | `coverage`: proves the telemetry the hypothesis needs exists (a denominator). `discovery`: surfaces candidates. |
-| `dataset` | no | Which Search dataset the **nPL** query reads: `events` (default, the event table), `signals` (detections that already fired) or `risk` (the per-entity risk grain). See below. |
+| `dataset` | no | Which Search dataset the **nPL** query reads: `events` (default, the OCSF event store), `signals` (detections that already fired), `risk` (the per-entity risk grain), or `deviations` (materialized continuous baseline deviations, `class_uid=2099`). See below. |
 | `query` | yes | At most 8,192 characters, on one line. |
 | `scorer` | no | An outlier scorer over the pivot's rows (see below). |
 | `sources` | no | The `source_type`s the pivot needs. Leave it out in stock hunts: the product infers it from the query, and a pivot with no source predicate runs on any source. |
+| `required_fields` | no | OCSF field paths this pivot requires to be populated (e.g. `process.cmd_line`); pivots whose fields are blank are skipped cleanly. Also accepted at hunt top level alongside optional `charter:`. |
 
 Rules for every pivot:
 
-- **OCSF only.** nano stores events as OCSF. Use real `ocsf_logs` columns (`device.hostname`, `actor.user.name`, `process.cmd_line`, `src_endpoint.ip`, `dst_endpoint.port`, `api.operation`, `query.hostname` ...), never the legacy UDM names (`src_ip`, `user`, `command_line`, `event_id` ...). Field placement depends on the class: process, file and registry events name the host in `device.hostname` and the user in `actor.user.name`; authentication names the subject in `user.name` and the source in `src_endpoint.*`; API activity names the identity in `actor.user.name`.
-- **Filter on `class_uid` first**, then specific field predicates. Do not filter on customer `source_type` names in a stock hunt.
+- **OCSF only.** nano stores events as OCSF (`dataset=events`). Use canonical OCSF columns (`device.hostname`, `actor.user.name`, `process.cmd_line`, `src_endpoint.ip`, `dst_endpoint.port`, `api.operation`, `query.hostname` ...), never the legacy UDM names (`src_ip`, `user`, `command_line`, `event_id` ...). Field placement depends on the class: process, file and registry events name the host in `device.hostname` and the user in `actor.user.name`; authentication names the subject in `user.name` and the source in `src_endpoint.*`; API activity names the identity in `actor.user.name`.
+- **Filter on `class_uid` first** on `events` pivots (`signals`, `risk`, and `deviations` are pre-scoped), then specific field predicates. Do not filter on customer `source_type` names in a stock hunt.
 - **Aggregate first.** A pivot reads at most 1,000 rows (its scorer sees all of them) and hands the investigator the first 200, and every pivot of a sweep draws on the same `budget.max_rows`. So discovery pivots group by the entity (`stats ... by`), apply thresholds with `where`, and end in `sort` (with a tiebreak key) and `head`. A raw `table` of events is only acceptable behind a very selective filter, with `head`.
 - **Deterministic and cheap.** No `ai`, `inputlookup`, `join`, `append`, `transaction` or `sequence` commands, and nothing that depends on the wall clock: the server binds the sweep window.
 - nPL string comparisons are already case-insensitive. Write `process.name="powershell.exe"`; the compiler emits the indexed `lower(col)` form and puts the time bounds and every filter in one `WHERE`.
 
-### Datasets: `events`, `signals`, `risk`
+### Datasets: `events`, `signals`, `risk`, `deviations`
 
 Every pivot is nPL, the same language and compiler as Search, so an analyst always reads the pivot's own query. `dataset:` picks what it reads, exactly like `dataset=<name>` in Search:
 
-- `events` (default): the event table, OCSF columns.
-- `signals`: every detection that fired in the sweep window, real-time and scheduled, one row each. Columns: `id`, `timestamp`, `rule_id`, `rule_name`, `severity` (lowercase), `risk_score`, `risk_entity`, `matched_log_id` (the matched event's `id`), `source_type`, `detection_path` (`realtime` or `scheduled`).
+- `events` (default): the OCSF event store (`dataset=events`).
+- `signals`: every detection that fired in the sweep window, real-time and scheduled, one row each. Columns: `id`, `timestamp`, `rule_id`, `rule_name`, `severity` (lowercase), `risk_score`, `risk_entity`, `matched_log_id` (the matched event's `id`), `source_type`, `detection_path` (`realtime` or `scheduled` on ClickHouse; `nanostore_realtime` / `nanostore_realtime_live` / `nanostore_tier0_realtime` / `nanostore_scheduled` on `nano/spool`).
 - `risk`: the per-entity risk grain (decayed over trailing 24h / 7d windows anchored at the end of the sweep window). A risk pivot reads the entities whose latest finding falls inside the sweep window.
+- `deviations`: materialized continuous behavioral baseline deviations (`class_uid=2099`, `nano/spool` 2.7.3+). Canonical fields: `deviation.relation`, `deviation.family`, `deviation.subject`, `deviation.object`, `deviation.observed`, `deviation.expected`, `deviation.peer_expected`, `deviation.surprise_bits`, `deviation.active_days`, `deviation.coverage`, `deviation.shadow`, `deviation.privileged`, `deviation.origin_source_type`, `deviation.parser_quarantined`, `deviation.baseline_version`, `deviation.exemplar_event_uids`. Never reference queue-relative fields (`rank`, `priority_score`). Because `dataset: deviations` is inherently `class_uid=2099`, pivots do not need an explicit `class_uid` filter.
 
 Do not start the query itself with `dataset=` (the Search spelling): the `dataset:` field picks the dataset, and import refuses the selector in the query. The server compiles the pivot for its dataset and runs it through the same guard and table allowlist as every hunt query. An events pivot can still reach detections through a subsearch, for example `id IN [dataset=signals severity="high" | return matched_log_id]`, and every events pivot's rows come back with the detections their entities already triggered, so a pivot does not need its own "already detected" column.
 
@@ -177,7 +179,7 @@ Releases before 2.0.32 ignore these keys, and every synced hunt starts at the de
 | `max_turns` | 40 | 200 |
 | `max_tool_calls` | 120 | 1,000 |
 | `max_rows` | 5,000 | 100,000 |
-| `max_wall_seconds` | 2,700 (45 minutes) | 3,600 |
+| `max_wall_seconds` | 2,700 (45 minutes) | 14,400 |
 
 Releases before 2.0.35 default to 60 tool calls, 900 seconds and 500,000 AI tokens.
 
@@ -195,7 +197,7 @@ The body is the human documentation of the hunt and the investigator's guidance.
 | `/pivot` | Follow an entity somewhere else. |
 | `/enrichment` | Context from another system. |
 | `/baseline` | Compare against stored history: "is this new for this asset?" |
-| `/lead` | Emit a candidate finding with its evidence. |
+| `/lead` | Emit a candidate finding with its evidence. `entity:` MUST be one of the 9 canonical entity types: `ip`, `user`, `host`, `domain`, `hash`, `process`, `url`, `email`, `file`. |
 
 `/decision`, `/review` and `/action` are **not available**. The first two are meaningless with no human present; `/action` changes the world, which is exactly what an unattended process on a schedule must not do.
 

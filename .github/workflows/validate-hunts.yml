@@ -1,16 +1,29 @@
-name: Validate hunts
+name: Validate playbooks
 
 on:
   pull_request:
     paths:
+      - "cloud/**"
+      - "data/**"
+      - "email/**"
+      - "endpoint/**"
+      - "identity/**"
+      - "network/**"
       - "hunts/**"
-      - "scripts/validate_hunts.py"
+      - "scripts/**"
       - ".github/workflows/validate-hunts.yml"
   push:
     branches: [main]
     paths:
+      - "cloud/**"
+      - "data/**"
+      - "email/**"
+      - "endpoint/**"
+      - "identity/**"
+      - "network/**"
       - "hunts/**"
-      - "scripts/validate_hunts.py"
+      - "scripts/**"
+      - ".github/workflows/validate-hunts.yml"
 
 permissions:
   contents: read
@@ -25,5 +38,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml==6.0.2
-      - name: Validate hunt frontmatter and pivots
+      - name: Validate hunt frontmatter, leads, and pivots
         run: python3 scripts/validate_hunts.py hunts
+      - name: Validate response playbooks
+        run: python3 scripts/validate_response_playbooks.py .

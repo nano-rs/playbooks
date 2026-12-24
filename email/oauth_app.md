@@ -1,15 +1,20 @@
 ---
+kind: response
 title: "Suspicious OAuth app consent"
 subtitle: "Third-party app granted broad mailbox permissions"
 category: email
 authored: 2025-08-05
 match_signals:
+  - T1528
+  - T1550.001
+  - oauth_consent_phishing
+  - oauth
+  - consent
   - oauth.consent_broad
-  - app.mail_read
 danger_policy:
   "action:high": approval
-  "action:medium": auto
-  "action:low": auto
+  "action:medium": approval
+  "action:low": approval
 review_cadence: 90d
 scope: tenant
 tags:
@@ -19,21 +24,64 @@ tags:
 ---
 # OAuth app consent
 
-/enrichment: app publisher + reputation
+## Triage
+
+/enrichment: app publisher and reputation
   from:   idp-oauth-apps
-  app_id: {{entity.app_id}}
+  app_id: "{{event.resources.uid}}"
   fields: publisher, verified, scopes, users_consented
 
-/query: other users who granted this app consent
+## Investigate
+
+/query: other users who granted this app consent in 30d
   window: 30d
   from:   idp-events
-  where:  app_id = {{entity.app_id}} AND event = oauth.consent
+  where:  class_uid = 6003 AND resources.uid = "{{event.resources.uid}}" AND (api.operation CONTAINS "Consent" OR api.operation CONTAINS "OAuth2PermissionGrant")
+  show:   timestamp, actor.user.name, api.operation, resources.name, src_endpoint.ip
 
 /decision: is the app approved or known-good?
-  options: [yes — approved, no — unknown, no — malicious]
+  id: d1
+  options:
+    - approved · verified publisher and authorized scope
+    - unknown · unverified publisher, needs owner review
+    - malicious · unauthorized or abusive OAuth grant
+  note_required_on: unknown, malicious
 
-/action: revoke app consent for all users
+## Contain
+
+/action: revoke OAuth app consent for all users
   kind:   oauth.revoke_app
-  target: {{entity.app_id}}
-  danger: medium
+  target: "{{default event.resources.uid event.resources.name}}"
+  danger: high
+  reversible: true
   require_approval: true
+  when:   d1 = malicious
+  note:   "Manual guidance: revoke enterprise app grant and OAuth2PermissionGrants for {{event.resources.uid}} across the tenant."
+
+/action: revoke active sessions for consenting user
+  kind:   iam.revoke_sessions
+  target: "{{entity.user}}"
+  danger: medium
+  reversible: false
+  require_approval: true
+  when:   d1 = malicious
+  note:   "Invalidate refresh tokens issued to {{entity.user}} following malicious OAuth consent."
+
+/action: suspend user account if post-consent abuse observed
+  kind:   iam.suspend_user
+  target: "{{entity.user}}"
+  danger: high
+  reversible: true
+  require_approval: true
+  when:   d1 = malicious
+  note:   "Suspend {{entity.user}} if unauthorized mail access or inbox rules were created."
+
+## Close
+
+/action: open OAuth governance follow-up ticket
+  kind:   ticket.create
+  target: "iam-sec-queue"
+  danger: low
+  require_approval: true
+  when:   d1 in [unknown, malicious]
+  note:   "Review scopes granted to app {{event.resources.uid}} and tighten tenant user-consent policy."

@@ -119,7 +119,7 @@ tags:
 ## Emit
 
 /lead: privilege or policy change outside the estate's administrative pattern
-  entity: actor
+  entity: user
   note:   "Evidence carries the change events, the actor's history for that
            change kind, the cycle timeline where one exists, and the
            spent-privilege trail. For GPO leads include the policy diff

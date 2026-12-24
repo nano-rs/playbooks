@@ -66,16 +66,19 @@ All three are computable from the signals source (risk_score and risk_entity per
   note:   "There is no separate risk table to read. Every detection nano
            produces, real-time signals and scheduled findings alike (the
            latter stored as OCSF Detection Finding rows, class_uid 2004, in
-           ocsf_logs), is exposed through the signals source with ten
-           columns: id, timestamp, rule_id, rule_name, severity (lowercase),
-           risk_score, risk_entity, matched_log_id, source_type and
-           detection_path (realtime or scheduled). Entity risk is
+           the OCSF event store, dataset=events), is exposed through the
+           signals source with ten columns: id, timestamp, rule_id,
+           rule_name, severity (lowercase), risk_score, risk_entity,
+           matched_log_id, source_type and detection_path (realtime or
+           scheduled on ClickHouse; nanostore_realtime /
+           nanostore_realtime_live / nanostore_tier0_realtime /
+           nanostore_scheduled on nano/spool). Entity risk is
            sum(risk_score) per risk_entity over a window. Three consequences
            that decide how this playbook must be written:
 
            THE WINDOW IS THE SWEEP WINDOW. The pivots bind the hunt's 7d
-           lookback and split off its last 24h with sumIf on timestamp, so
-           24h-versus-7d is computed per entity inside one query.
+           lookback and split off its last 24h with nPL eval and stats over
+           timestamp, so 24h-versus-7d is computed per entity inside one query.
 
            THE SCORE IS UNDECAYED. risk_score is each detection's own score;
            nothing here applies decay or an analyst's clear. Age is read from

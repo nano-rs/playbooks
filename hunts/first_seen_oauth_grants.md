@@ -99,9 +99,11 @@ tags:
 ## Emit
 
 /lead: first-seen grant or token with greedy scope and thin provenance
-  entity: app
-  note:   "Evidence carries the scopes verbatim, the app's age and publisher
-           status, the consenting user and their session context, and any
-           usage observed. Scopes matter more than app names to the reader —
-           an ugly name with read-profile is nothing; a pretty name with
+  entity: user
+  note:   "Anchor the lead on the consenting or minting user from
+           actor.user.name and name the application in the evidence. Evidence
+           carries the scopes verbatim, the app's age and publisher status,
+           the consenting user and their session context, and any usage
+           observed. Scopes matter more than app names to the reader — an ugly
+           name with read-profile is nothing; a pretty name with
            full_access_as_app is the finding."

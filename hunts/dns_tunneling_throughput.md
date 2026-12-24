@@ -58,7 +58,7 @@ tags:
   window: 24h
   from:   dns_logs
   note:   "The dns_single_audience_throughput pivot already measures this per
-           parent domain (cutToFirstSignificantSubdomain of query.hostname):
+           parent domain (registered_domain() of query.hostname):
            distinct names, queries, unique-name share, label bytes and source
            count, kept only at 100+ distinct names from at most two sources.
 

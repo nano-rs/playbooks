@@ -110,7 +110,7 @@ This is the machine sibling of the human sign-in hunt. The difference is that ma
 ## Emit
 
 /lead: service credential deviating from its established calling pattern
-  entity: service_account
+  entity: user
   note:   "Show the baseline tuple next to the deviation — the reader must see
            'three APIs, one network, six months' beside 'IAM enumeration,
            residential ASN, today' to triage at a glance. If the API surface

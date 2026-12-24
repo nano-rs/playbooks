@@ -74,10 +74,15 @@ This is not a hunt for adversary behaviour, and the suggested monthly cadence is
 ## Emit
 
 /lead: telemetry gap — a source that is dark, degraded, or hollowed out
-  entity: source
-  note:   "Evidence should carry the volume trend, the freshness lag, and which
-           hunts list the source as required — the reader of this lead is
-           deciding whether the estate has been blind, and for how long.
+  entity: host
+  note:   "Anchor the lead on an affected collector or reporting host from
+           device.hostname / src_endpoint.hostname when present (source_type
+           is not a canonical entity type); if a source went completely dark
+           with no host entity to corroborate, document the gap directly in
+           the sweep narrative. Evidence should carry the volume trend, the
+           freshness lag, and which hunts list the source as required — the
+           reader of this lead is deciding whether the estate has been blind,
+           and for how long.
 
            If everything is healthy, say so in the sweep narrative with the
            numbers. 'Nothing found' from this sweep is the one nothing the rest
