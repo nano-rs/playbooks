@@ -66,12 +66,14 @@ tags:
   note:   "Detection output is read through the signals source, never by
            filtering the event table yourself. It already unions the two
            paths nano writes: real-time signals, and scheduled findings
-           (stored as OCSF Detection Finding rows, class_uid 2004, in
-           ocsf_logs). Every row has the same ten columns: id, timestamp,
-           rule_id, rule_name, severity (lowercase), risk_score,
-           risk_entity, matched_log_id (the id of the OCSF event the rule
-           matched), source_type (the origin source of that event) and
-           detection_path (realtime or scheduled).
+           (stored as OCSF Detection Finding rows, class_uid 2004, in the
+           OCSF event store, dataset=events). Every row has the same ten
+           columns: id, timestamp, rule_id, rule_name, severity (lowercase),
+           risk_score, risk_entity, matched_log_id (the id of the OCSF event
+           the rule matched), source_type (the origin source of that event)
+           and detection_path (realtime or scheduled on ClickHouse;
+           nanostore_realtime / nanostore_realtime_live /
+           nanostore_tier0_realtime / nanostore_scheduled on nano/spool).
 
            detection_path is the only split the source carries. It tells
            you which engine produced the row, not whether the rule raised

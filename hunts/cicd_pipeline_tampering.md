@@ -115,10 +115,11 @@ tags:
 ## Emit
 
 /lead: pipeline change that widens credential or execution reach
-  entity: repo
-  note:   "Evidence carries the diff itself, the author and their CI
-           history, the first post-edit run's behaviour, and any joined
-           identity findings. Say what the pipeline can now DO that it
-           could not before — 'this workflow can now read the deploy key
-           and is triggered by fork PRs' is the sentence the reader acts
-           on; a commit hash is not."
+  entity: user
+  note:   "Anchor the lead on the acting user identity from actor.user.name
+           (and name the affected repository in the evidence). Evidence carries
+           the diff itself, the author and their CI history, the first
+           post-edit run's behaviour, and any joined identity findings. Say
+           what the pipeline can now DO that it could not before — 'this
+           workflow can now read the deploy key and is triggered by fork PRs'
+           is the sentence the reader acts on; a commit hash is not."

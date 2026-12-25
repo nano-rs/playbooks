@@ -93,3 +93,4 @@ twin; the chain on one entity does not.
 ## Emit
 
 /lead: one finding per entity whose chain survives its strongest benign explanation; benign for the patch-management twin, with the baseline that proves it
+  entity: host

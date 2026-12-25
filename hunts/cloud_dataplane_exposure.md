@@ -123,11 +123,13 @@ tags:
 ## Emit
 
 /lead: data-plane event moving data or compute outside the estate's pattern
-  entity: resource
-  note:   "Evidence carries the API call verbatim, the resource and its
-           sensitivity, the receiving account or public scope, the acting
-           principal with its session context, and the was-it-used answer
-           for flips and links. Recommend the immediate reversal action in
-           the narrative — unshare, re-close, revoke — since every hour a
-           snapshot stays shared is pickup time; the analyst decides, but
-           the hunt should have done the looking-up."
+  entity: user
+  note:   "Anchor the lead on the acting user identity from actor.user.name
+           (or source ip if no user is present) and name the exposed cloud
+           resource in the evidence. Evidence carries the API call verbatim,
+           the resource and its sensitivity, the receiving account or public
+           scope, the acting principal with its session context, and the
+           was-it-used answer for flips and links. Recommend the immediate
+           reversal action in the narrative — unshare, re-close, revoke —
+           since every hour a snapshot stays shared is pickup time; the
+           analyst decides, but the hunt should have done the looking-up."

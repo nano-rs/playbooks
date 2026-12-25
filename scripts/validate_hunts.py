@@ -8,14 +8,17 @@ never run, fails the pull request instead:
   * the YAML frontmatter parses and declares `kind: hunt`;
   * the body has an opening /query or /baseline step and no /decision,
     /review or /action step;
-  * schedule, lookback_window, mitre ids and the budget are inside the
-    product's ceilings;
+  * every `/lead:` step declares a canonical `entity:` type matching Postgres
+    `hunt_leads_entity_type_check` (ip, user, host, domain, hash, process,
+    url, email, file);
+  * schedule, lookback_window, mitre ids, required_fields, charter and the
+    budget are inside the product's ceilings;
   * `hypothesis` is present and bounded;
-  * `pivots`: 1 to 12, unique names, known roles / datasets / scorers, the
-    scorer thresholds in range, and every `dataset: signals` query obeys the
-    guarded-SQL shape (one SELECT, {signals} read, window bound, no SETTINGS,
-    no comments, only {signals} / {events} / subqueries, no comma joins);
+  * `pivots`: 1 to 12, unique names, known roles / datasets (events, signals,
+    risk, deviations) / scorers, the scorer thresholds in range, and every
+    legacy SQL `dataset: signals` query obeys the guarded-SQL shape;
   * events pivots use OCSF field names, never the legacy UDM ones;
+  * deviations pivots never reference queue-relative fields (rank / priority_score);
   * risk_weight 1..10 and default_severity a known value; no `enabled` or
     `escalation_mode` (both are decisions made in the product).
 
@@ -41,17 +44,36 @@ import yaml
 MAX_PIVOTS = 12
 MAX_PIVOT_QUERY_CHARS = 8192
 MAX_HYPOTHESIS_CHARS = 4000
+MAX_REQUIRED_FIELDS = 32
+MAX_REQUIRED_FIELD_LEN = 128
+MAX_CHARTER_SECTION_CHARS = 4000
+MAX_CHARTER_TOTAL_CHARS = 8000
+CHARTER_SECTIONS = {"scope", "crown_jewels", "known_good", "escalation_bar", "analyst_notes"}
 PIVOT_NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+REQUIRED_FIELD_RE = re.compile(r"^[a-z0-9_.-]{1,128}$")
 SCORER_FIELD_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 SEVERITIES = {"critical", "high", "medium", "low", "info"}
 CEILINGS = {
     "max_turns": 200,
     "max_tool_calls": 1000,
     "max_rows": 100_000,
-    "max_wall_seconds": 3600,
+    "max_wall_seconds": 14_400,
 }
 MAX_LOOKBACK_MINUTES = 30 * 24 * 60
 CATEGORIES = {"identity", "endpoint", "cloud", "data", "network", "email"}
+DATASETS = {"events", "signals", "risk", "deviations"}
+CANONICAL_LEAD_ENTITY_TYPES = {
+    "ip", "user", "host", "domain", "hash", "process", "url", "email", "file",
+}
+DEVIATIONS_BANNED_FIELDS = {"rank", "priority_score", "deviation.rank", "deviation.priority_score"}
+DEVIATIONS_UNPREFIXED_FIELDS = {
+    "relation", "family", "subject", "object", "observed", "expected",
+    "peer_expected", "surprise_bits", "active_days", "coverage",
+    "baseline_version", "shadow", "privileged", "origin_source_type",
+    "parser_quarantined", "fast_lane_ewma", "lexical_perplexity_bits",
+    "privileged_budget_30d", "exemplar_event_uids", "definition_id",
+    "definition_version",
+}
 WINDOW_START = "{earliest:DateTime64(6, 'UTC')}"
 WINDOW_END = "{latest:DateTime64(6, 'UTC')}"
 STEP_RE = re.compile(r"^/(query|pivot|enrichment|baseline|lead|decision|action|review|note):", re.M)
@@ -68,6 +90,10 @@ UDM_FIELDS = {
     "enriched_src_country", "enriched_src_asn",
 }
 FIELD_TOKEN_RE = re.compile(r"(?<![\w.`\"'])([a-z_][a-z0-9_]*)(?=\s*(=|!=|<|>|\bIN\b|\bby\b|,|\)|\||$))", re.I)
+DOTTED_FIELD_TOKEN_RE = re.compile(
+    r"(?<![\w.`\"'])([a-z_][a-z0-9_.]*)(?=\s*(=|!=|<|>|\bIN\b|\bby\b|,|\)|\||$))",
+    re.I,
+)
 
 
 def fail(errors: list[str], file: str, message: str) -> None:
@@ -75,7 +101,7 @@ def fail(errors: list[str], file: str, message: str) -> None:
 
 
 def split_frontmatter(text: str):
-    text = text.lstrip("﻿")
+    text = text.lstrip("\ufeff")
     if not text.startswith("---"):
         return None, text
     lines = text.split("\n")
@@ -150,7 +176,12 @@ def strip_quoted(q: str) -> str:
 
 
 def check_npl_query(name: str, q: str, dataset: str) -> list[str]:
-    problems = check_events_query(name, q) if dataset == "events" else []
+    if dataset == "events":
+        problems = check_events_query(name, q)
+    elif dataset == "deviations":
+        problems = check_deviations_query(name, q)
+    else:
+        problems = []
     search = strip_quoted(q)
     # `where a=b` compares field a with the TEXT "b": two-field compares go in eval.
     for m in re.finditer(r"\|\s*where\s+([^|]+)", search, re.I):
@@ -173,7 +204,29 @@ def check_events_query(name: str, q: str) -> list[str]:
     for m in FIELD_TOKEN_RE.finditer(search):
         token = m.group(1)
         if token.lower() in UDM_FIELDS and token.lower() not in aliases:
-            problems.append(f"pivot `{name}` uses `{token}`, a legacy UDM name and not an ocsf_logs column; hunts are OCSF only")
+            problems.append(f"pivot `{name}` uses `{token}`, a legacy UDM name and not an OCSF column; hunts are OCSF only")
+    banned = re.search(r"\|\s*(ai|inputlookup|join|append|transaction|sequence|output)\b", q)
+    if banned:
+        problems.append(f"pivot `{name}` uses `{banned.group(1)}`, which a deterministic pivot may not")
+    return problems
+
+
+def check_deviations_query(name: str, q: str) -> list[str]:
+    problems = []
+    search = strip_quoted(q)
+    aliases = {a.lower() for a in re.findall(r"\bAS\s+([A-Za-z_][A-Za-z0-9_]*)", search, re.I)}
+    aliases |= {a.lower() for a in re.findall(r"\|\s*eval\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", search, re.I)}
+    for m in DOTTED_FIELD_TOKEN_RE.finditer(search):
+        token = m.group(1).lower()
+        if token in DEVIATIONS_BANNED_FIELDS and token not in aliases:
+            problems.append(
+                f"deviations pivot `{name}` references `{token}`, which is banned on dataset=deviations "
+                "(use reproducible statistical fields like deviation.surprise_bits)"
+            )
+        elif token in DEVIATIONS_UNPREFIXED_FIELDS and token not in aliases:
+            problems.append(
+                f"deviations pivot `{name}` uses unprefixed `{token}`; dataset=deviations requires `deviation.{token}`"
+            )
     banned = re.search(r"\|\s*(ai|inputlookup|join|append|transaction|sequence|output)\b", q)
     if banned:
         problems.append(f"pivot `{name}` uses `{banned.group(1)}`, which a deterministic pivot may not")
@@ -186,6 +239,97 @@ def warn_events_query(name: str, q: str) -> list[str]:
     if not re.search(r"\bclass_uid\s*(=|IN\b)", search, re.I):
         warnings.append(f"pivot `{name}` does not filter on class_uid; make sure it is cheap over the whole window")
     return warnings
+
+
+def validate_required_fields(value, context: str, errors: list[str], file: str) -> None:
+    if value is None:
+        return
+    if not isinstance(value, list):
+        fail(errors, file, f"{context} must be a list of OCSF field paths")
+        return
+    seen: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, str):
+            fail(errors, file, f"{context} entries must be strings")
+            continue
+        norm = entry.strip().lower()
+        if not norm or len(norm) > MAX_REQUIRED_FIELD_LEN or not REQUIRED_FIELD_RE.match(norm):
+            fail(
+                errors,
+                file,
+                f"{context} entry `{entry}` must be 1..={MAX_REQUIRED_FIELD_LEN} characters of [a-z0-9_.-]",
+            )
+            continue
+        seen.add(norm)
+    if len(seen) > MAX_REQUIRED_FIELDS:
+        fail(errors, file, f"{context} may contain at most {MAX_REQUIRED_FIELDS} unique entries")
+
+
+def validate_charter(value, errors: list[str], file: str) -> None:
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        fail(errors, file, "`charter` must be a mapping of text sections")
+        return
+    unknown = set(value) - CHARTER_SECTIONS
+    if unknown:
+        fail(errors, file, f"`charter` has unknown section(s) {sorted(unknown)}")
+    total = 0
+    for key, text in value.items():
+        if key not in CHARTER_SECTIONS or text is None:
+            continue
+        if not isinstance(text, str):
+            fail(errors, file, f"charter.{key} must be a string")
+            continue
+        trimmed = text.strip()
+        if len(trimmed) > MAX_CHARTER_SECTION_CHARS:
+            fail(errors, file, f"charter.{key} exceeds {MAX_CHARTER_SECTION_CHARS} characters")
+        total += len(trimmed)
+    if total > MAX_CHARTER_TOTAL_CHARS:
+        fail(errors, file, f"`charter` total length ({total}) exceeds {MAX_CHARTER_TOTAL_CHARS} characters")
+
+
+def check_lead_entities(body: str, errors: list[str], file: str) -> None:
+    lines = body.split("\n")
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("/lead:"):
+            block_lines = []
+            i += 1
+            while i < len(lines):
+                ln = lines[i]
+                if ln.startswith("  "):
+                    block_lines.append(ln)
+                    i += 1
+                elif ln.strip() == "":
+                    if i + 1 < len(lines) and lines[i + 1].startswith("  "):
+                        block_lines.append(ln)
+                        i += 1
+                    else:
+                        break
+                else:
+                    break
+            entity_val = None
+            for bl in block_lines:
+                m = re.match(r"^  entity:\s*(.+?)\s*$", bl)
+                if m:
+                    entity_val = m.group(1).strip().strip("\"'").lower()
+                    break
+            if entity_val is None:
+                fail(
+                    errors,
+                    file,
+                    f"/lead step is missing `entity:` (must be one of {sorted(CANONICAL_LEAD_ENTITY_TYPES)})",
+                )
+            elif entity_val not in CANONICAL_LEAD_ENTITY_TYPES:
+                fail(
+                    errors,
+                    file,
+                    f"/lead `entity: {entity_val}` is illegal under hunt_leads_entity_type_check; "
+                    f"must be one of {sorted(CANONICAL_LEAD_ENTITY_TYPES)}",
+                )
+        else:
+            i += 1
 
 
 def check_file(path: Path, errors: list[str]) -> list[dict]:
@@ -217,6 +361,7 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
     for s in steps:
         if s in ("decision", "review", "action"):
             fail(errors, file, f"/{s} is not available to hunts")
+    check_lead_entities(body, errors, file)
 
     if fm.get("lookback_window") is not None:
         minutes = lookback_minutes(str(fm["lookback_window"]))
@@ -228,6 +373,9 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
         fail(errors, file, f"mitre_technique `{fm['mitre_technique']}` is not an ATT&CK id")
     if fm.get("mitre_tactic") and not TACTIC_RE.match(str(fm["mitre_tactic"]).lower()):
         fail(errors, file, f"mitre_tactic `{fm['mitre_tactic']}` is not a tactic shortname")
+
+    validate_required_fields(fm.get("required_fields"), "required_fields", errors, file)
+    validate_charter(fm.get("charter"), errors, file)
 
     budget = fm.get("budget") or {}
     for key, value in budget.items():
@@ -267,7 +415,7 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
         if not isinstance(p, dict):
             fail(errors, file, f"pivot #{i} is not a mapping")
             continue
-        unknown = set(p) - {"name", "role", "query", "scorer", "dataset", "sources"}
+        unknown = set(p) - {"name", "role", "query", "scorer", "dataset", "sources", "required_fields"}
         if unknown:
             fail(errors, file, f"pivot #{i} has unknown keys {sorted(unknown)}")
         name = str(p.get("name", "")).strip().lower()
@@ -281,8 +429,9 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
             fail(errors, file, f"pivot `{name}` role must be coverage or discovery")
         roles.add(role)
         dataset = p.get("dataset", "events")
-        if dataset not in ("events", "signals", "risk"):
-            fail(errors, file, f"pivot `{name}` dataset must be events, signals or risk")
+        if dataset not in DATASETS:
+            fail(errors, file, f"pivot `{name}` dataset must be one of {sorted(DATASETS)}")
+        validate_required_fields(p.get("required_fields"), f"pivot `{name}` required_fields", errors, file)
         q = str(p.get("query", "")).strip()
         if not q:
             fail(errors, file, f"pivot `{name}` has an empty query")
