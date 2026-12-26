@@ -1,19 +1,14 @@
 # nano Playbooks
 
-Official playbook library for [nano](https://nanos.sh): Markdown + slash-command format that analysts can sync, fork, and customize.
+Official playbook library for [nano](https://nano.rs): Markdown and slash-command playbooks that analysts can sync, fork, and customize.
 
 ## Usage
 
-Add this repository in nano:
-
-1. Navigate to **Settings → Playbook Repositories**
-2. Click **Add Repository**
-3. Enter:
-   - **URL**: `https://github.com/nano-rs/playbooks`
-   - **Branch**: `main`
-   - **Format**: `nano-playbook-md`
-4. Click **Sync** to fetch playbooks
-5. Browse and attach response playbooks to cases, or enable scheduled hunts as needed
+nano ships the official playbooks to enterprise installs automatically as a
+signed content bundle published by app.nano.rs, so there is nothing to add by
+hand, and nano does not accept third-party playbook repositories. Browse the
+playbooks in nano, attach response playbooks to cases, and enable scheduled
+hunts as needed.
 
 ## Repository Structure
 
