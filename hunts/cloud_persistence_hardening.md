@@ -93,7 +93,7 @@ tags:
 ## Emit
 
 /lead: foothold-hardening change without matching context
-  entity: actor
+  entity: user
   note:   "Evidence carries the change events, the actor's change history (or
            its absence), the session cluster, and the sign-in behind it.
            Recommend the reader treat the artifacts as live until disproven —

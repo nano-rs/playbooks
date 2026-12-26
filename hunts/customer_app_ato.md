@@ -106,7 +106,7 @@ tags:
 ## Emit
 
 /lead: authentication or usage pattern inconsistent with genuine customers
-  entity: account
+  entity: user
   note:   "Two audiences read this lead: security wants the source
            infrastructure and its texture; the fraud side wants the list of
            landed accounts with the post-login evidence per account. Carry

@@ -4,46 +4,51 @@ Official playbook library for [nano](https://nano.rs): Markdown and slash-comman
 
 ## Usage
 
-nano adds this repository on `main` automatically. Every install receives the
-playbooks as a signed content bundle published by app.nano.rs, so there is
-nothing to add by hand, and nano does not accept third-party playbook
-repositories. Browse the playbooks in nano and attach them to cases as needed.
+nano ships the official playbooks to enterprise installs automatically as a
+signed content bundle published by app.nano.rs, so there is nothing to add by
+hand, and nano does not accept third-party playbook repositories. Browse the
+playbooks in nano, attach response playbooks to cases, and enable scheduled
+hunts as needed.
 
 ## Repository Structure
 
 ```
-├── identity/   # auth, sessions, credentials, IdP
-├── endpoint/   # workstations, malware, EDR
-├── cloud/      # AWS/GCP/Azure, IAM, workloads
-├── data/       # DLP, S3, egress, large transfers (data exfil)
-├── network/    # firewall, DNS, lateral movement
-└── email/      # phish, BEC, OAuth app abuse
+├── identity/   # auth, sessions, credentials, IdP (response playbooks)
+├── endpoint/   # workstations, malware, EDR (response playbooks)
+├── cloud/      # AWS/GCP/Azure, IAM, workloads (response playbooks)
+├── data/       # DLP, S3, egress, large transfers (response playbooks)
+├── network/    # firewall, DNS, lateral movement (response playbooks)
+├── email/      # phish, BEC, OAuth app abuse (response playbooks)
+└── hunts/      # proactive scheduled hunt playbooks (playbook v2)
 ```
+
+See [hunts/README.md](hunts/README.md) for the proactive hunt contract.
 
 ## Playbook Format
 
-Each playbook is a single `.md` file with YAML frontmatter describing metadata and a body written as Markdown with `/slash-commands` for each investigative step. The parser turns that body into a step tree the nano agent can execute.
+Each playbook is a single `.md` file with YAML frontmatter describing metadata and a body written as Markdown with `/slash-commands` for each investigative step. The parser turns that body into a step tree the nano agent and SOAR bridge can execute.
 
-**Filename convention:** `{category}/{slug}.md`, for example `identity/credential_reuse.md`.
+**Filename convention:** `{category}/{slug}.md` (for example `identity/credential_reuse.md`) for response playbooks, and `hunts/{slug}.md` for hunt playbooks.
 
 ### Full example
 
 ```markdown
 ---
+kind: response
 title: "Credential reuse — offboarded / dormant account"
 subtitle: "Attacker using old credentials for a user who has since left or gone inactive"
 category: identity
 owner: "team · soc-leads"
 authored: 2025-11-14
 match_signals:
-  - access_key.used
+  - T1078
   - offboarded
   - dormant_account
   - iam.credential_reuse
 danger_policy:
   "action:high": approval
-  "action:medium": auto
-  "action:low": auto
+  "action:medium": approval
+  "action:low": approval
 review_cadence: 90d
 scope: tenant
 tags:
@@ -53,49 +58,66 @@ tags:
 ---
 # Credential reuse · offboarded / dormant account
 
-Agent-first identity investigation for the pattern "account that shouldn't be active is active."
+Agent-first identity investigation for an account that should not be active.
 
-## Phase 1 · establish state
+## Triage
 
-/enrichment: HR system · is the user currently employed
+/enrichment: HR system — is the user currently employed
   system: workday
-  employee: {{entity.user}}
+  employee: "{{entity.user}}"
   fields: status, end_date, manager, team
 
 /query: last 30d of auth events for this user
   window: 30d
   from:   auth-events
-  where:  class_uid = 3002 AND (user.name = {{entity.user}} OR actor.user.name = {{entity.user}})
-  group:  by day
+  where:  class_uid = 3002 AND (user.name = "{{entity.user}}" OR actor.user.name = "{{entity.user}}")
+  show:   timestamp, user.name, actor.user.name, src_endpoint.ip, status_id
 
 /decision: is this a live user account?
+  id: d1
   options:
     - yes · user is employed and active
     - no · user is offboarded
-    - partial · employed but on leave / role changed
+    - partial · employed but on leave or role changed
   note_required_on: no, partial
 
-/action: rotate or disable the compromised credential
-  kind:   iam.key_rotate
-  target: {{entity.key_id}}
+## Contain
+
+/action: disable the compromised access key
+  kind:   iam.key_disable
+  target: "{{default event.unmapped.user_identity.access_key_id entity.user}}"
   danger: medium
   reversible: true
+  require_approval: true
+  when:   d1 in [no, partial]
 ```
 
 ### Frontmatter fields
 
 | Field | Purpose |
 |-------|---------|
+| `kind` | `response` (case-attached runbook) or `hunt` (scheduled proactive hunt) |
 | `title` | Display title for the playbook |
 | `subtitle` | One-line summary of when to use it |
 | `category` | One of `identity`, `endpoint`, `cloud`, `data`, `network`, `email` |
 | `owner` | Team or person responsible for maintaining the playbook |
-| `authored` | ISO date the playbook was first published |
-| `match_signals` | Signals / tags that auto-suggest this playbook on matching cases |
-| `danger_policy` | Per-danger-level approval policy (`approval` requires human click; `auto` can self-execute) |
+| `authored` | ISO date (`YYYY-MM-DD`) the playbook was first published |
+| `match_signals` | MITRE ATT&CK technique IDs, rule names, and tags that auto-suggest this playbook on matching cases |
+| `danger_policy` | Per-danger-level approval policy (`approval`, `manual`, or `auto`; note that the SOAR playbook bridge enforces human approval on every automated action) |
 | `review_cadence` | How often the playbook should be revisited (default `90d`) |
-| `scope` | `tenant` or `global` |
+| `scope` | `tenant` or `environment` |
 | `tags` | Free-form tags for search and filtering |
+
+## Template tokens
+
+Playbook steps may interpolate `{{ ... }}` tokens from the frozen run context:
+
+- **Canonical entities** (`EntityExtractor` 9 types): `{{entity.user}}`, `{{entity.host}}`, `{{entity.ip}}`, `{{entity.domain}}`, `{{entity.hash}}`, `{{entity.url}}`, `{{entity.file}}`, `{{entity.process}}`, `{{entity.email}}` (and array forms `{{entities.<type>}}`, e.g. `{{join entities.host ", "}}`).
+- **Top matched OCSF event paths**: `{{event.<ocsf.path>}}` (e.g. `{{event.id}}`, `{{event.email.uid}}`, `{{event.email.from}}`, `{{event.dst_endpoint.ip}}`, `{{event.resources.name}}`, `{{event.unmapped.user_identity.access_key_id}}`).
+- **Case / alert / rule metadata**: `{{case.id}}`, `{{case.title}}`, `{{case.severity}}`, `{{alert.id}}`, `{{rule.id}}`, `{{rule.name}}`, `{{source_type}}`.
+- **Helpers**: `lower`, `upper`, `default`, `join`.
+
+Always double-quote string template interpolations inside nPL `where:` clauses (for example `src_endpoint.ip = "{{entity.ip}}"`).
 
 ## Step kinds
 
@@ -103,12 +125,12 @@ Step kinds exposed by the slash syntax:
 
 | Kind | Purpose |
 |------|---------|
-| `/query` | nano search query: the agent runs it on open and the result is inlined into the case |
+| `/query` | nano OCSF search query; analyst or agent runs within the step `window:` |
 | `/pivot` | Entity expansion (same primitive as PIVT) |
 | `/enrichment` | Third-party lookup (WHOIS, VT, HR, IdP, etc.) |
-| `/decision` | Human yes/no/other, with a required note on configurable options |
-| `/action` | Mutates the case or external system (assign, escalate, containment) |
-| `/review` | "Look at this": a human ticks it when read |
+| `/decision` | Human decision with explicit `id:` and unambiguous `options:`; gates downstream `/action:` steps via `when:` |
+| `/action` | Mutates the case or external system (containment, ticketing, paging); automated SOAR bridge actions always wait for human approval |
+| `/review` | "Look at this" checkpoint; human ticks when read |
 | `/note` | Inline guidance / playbook author commentary (not executed) |
 
 A step block looks like:
@@ -117,20 +139,28 @@ A step block looks like:
 /query: find other failed logins from this IP
   window: 24h
   from:   auth-events
-  where:  class_uid = 3002 AND status_id = 2 AND src_endpoint.ip = {{entity.ip}}
+  where:  class_uid = 3002 AND status_id = 2 AND src_endpoint.ip = "{{entity.ip}}"
 ```
 
-The indented body is a YAML-ish param bag the renderer reads.
+The indented body is a YAML-ish param bag (strict YAML for `/decision` and `/action` blocks) the parser and SOAR bridge read.
 
 ## Promoted playbooks
 
-Several stock playbooks are marked as **promoted** in the nano UI. They surface first in the picker. Current promoted set: `credential_reuse`, `login_spray`, `malware_detection`, `ransomware_precursor`, `exposed_credential`, `phish_reported`, `bec_wire_fraud`. Promotion is managed by nano; it is not carried in the playbook file itself.
+Several stock playbooks are marked as **promoted** in the nano UI, so they surface first in the picker based on high attach/complete rates across deployments. Current promoted set: `credential_reuse`, `login_spray`, `malware_detection`, `ransomware_precursor`, `exposed_credential`, `phish_reported`, `bec_wire_fraud`. Promotion is a runtime stat managed by nano and is not carried in the playbook file itself.
 
-## Contributing
+## Validation & Contributing
+
+Run both validators locally before opening a pull request (CI enforces both):
+
+```sh
+pip install pyyaml
+python3 scripts/validate_hunts.py hunts
+python3 scripts/validate_response_playbooks.py .
+```
 
 1. Fork this repository
-2. Add a playbook following the format above, and put it in the category folder that best fits the investigation surface
-3. Dry-run the playbook against real cases in your tenant before submitting
+2. Add or edit a playbook following the format above in the category folder (or `hunts/`) that best fits the investigation surface
+3. Run both validation scripts and verify zero errors
 4. Submit a pull request
 
 ## License

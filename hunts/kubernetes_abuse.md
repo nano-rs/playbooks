@@ -112,7 +112,7 @@ tags:
 ## Emit
 
 /lead: cluster operation outside the principal's established pattern
-  entity: principal
+  entity: user
   note:   "Evidence carries the audit events verbatim, the principal's
            history (or first-seen fact), the cloud-side identity resolution,
            and any joined findings from neighbouring hunts. For secret

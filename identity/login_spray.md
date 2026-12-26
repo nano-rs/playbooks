@@ -1,55 +1,101 @@
 ---
+kind: response
 title: "Login spray — multi-tenant / multi-user"
 subtitle: "Low-and-slow distributed login attempts across many accounts from related infra"
 category: identity
 owner: "team · soc-leads"
 authored: 2025-10-19
 match_signals:
-  - auth-burst-v2
+  - T1110
+  - T1110.003
+  - T1110.004
+  - password_spray_attack
+  - credential_stuffing_attack
+  - vpn_brute_force_attempt
+  - windows_failed_login_threshold
   - password_spray
-  - ASN.spray
+  - brute_force
 danger_policy:
   "action:high": approval
-  "action:medium": auto
-  "action:low": auto
+  "action:medium": approval
+  "action:low": approval
 review_cadence: 90d
 scope: tenant
 tags:
   - identity
-  - password-spray
+  - password_spray
+  - brute_force
   - firewall
 ---
 # Login spray · multi-tenant
 
-Coordinated auth failures across users and tenants, usually from a rented botnet. Goal: confirm pattern, flag any successes, and push firewall rules.
+Coordinated authentication failures across multiple accounts. Confirm the spray pattern, flag any successful logins from the spraying infrastructure, and contain the source IP and any landed account.
 
-/query: spray shape — failures per /24 per user per minute
+## Triage
+
+/query: spray shape — auth failures per source IP and user in 4h
   window: 4h
   from:   auth-events
   where:  class_uid = 3002 AND status_id = 2
-  group:  by src_endpoint.ip /24, user.name, minute
+  group:  src_endpoint.ip, user.name
   limit:  200
 
-/pivot: any successes from the same source block
+/pivot: any successful logins from the spraying IP
+  window: 4h
   from:   auth-events
-  where:  class_uid = 3002 AND status_id = 1 AND src_endpoint.ip IN {{entity.src_ip_24_set}}
-  note:   "any row here is an immediate escalation; the set holds CIDR blocks such as 203.0.113.0/24, which src_endpoint.ip matches directly"
+  where:  class_uid = 3002 AND status_id = 1 AND src_endpoint.ip = "{{entity.ip}}"
+  show:   timestamp, user.name, src_endpoint.ip, dst_endpoint.hostname
+  note:   "Any row here is an immediate account-takeover escalation. Use cidrmatch() in Search if the spray spans a /24 prefix."
 
-/enrichment: ASN + hosting reputation
+## Investigate
+
+/enrichment: ASN and hosting reputation for spraying IP
   services: greynoise, asnlookup
-  values: {{entity.src_ip_24_set}}
+  ip: "{{entity.ip}}"
 
-/decision: any successful login from the source block?
-  options: [yes — successful auth, no — failures only]
-  note_required_on: yes — successful auth
+/decision: confirmed password spray, and did any login succeed?
+  id: d1
+  options:
+    - compromised · spray confirmed with at least one successful login
+    - failures_only · spray confirmed, failures only
+    - benign · misconfigured service or authorized test
+  note_required_on: compromised, benign
 
-/action: propose firewall block for the implicated /24s
-  kind:   firewall.block_proposal
-  target: {{entity.src_ip_24_set}}
+## Contain
+
+/action: register containment tag for the spraying source IP
+  kind:   network.register_containment_tag
+  target: "{{entity.ip}}"
   danger: medium
+  reversible: true
   require_approval: true
+  when:   d1 in [compromised, failures_only]
+  note:   "Block {{entity.ip}} at perimeter firewall; manually propose /24 CIDR block if distributed across adjacent hosts."
 
-/action: notify affected tenants if > 3 tenants impacted
-  kind:   customer.comms_draft
-  template: customer-update.password-spray
+/action: suspend compromised user account
+  kind:   iam.suspend_user
+  target: "{{entity.user}}"
+  danger: high
+  reversible: true
+  require_approval: true
+  when:   d1 = compromised
+  note:   "Suspend {{entity.user}} immediately after confirming a successful spray login."
+
+/action: revoke active sessions for compromised user
+  kind:   iam.revoke_sessions
+  target: "{{entity.user}}"
+  danger: medium
+  reversible: false
+  require_approval: true
+  when:   d1 = compromised
+  note:   "Terminate sessions issued from {{entity.ip}} for {{entity.user}} and any other landed accounts."
+
+## Close
+
+/action: open customer communication and follow-up ticket
+  kind:   ticket.create
+  target: "soc-comms-queue"
   danger: low
+  require_approval: true
+  when:   d1 in [compromised, failures_only]
+  note:   "Use customer-update.password-spray guidance if more than 3 tenants are impacted; record blocked source {{entity.ip}}."
