@@ -42,7 +42,7 @@ pivots:
     query: 'deviation.parser_quarantined=false deviation.relation IN ("network.host_destination","network.process_destination","network.host_external_port","network.host_internal_lateral","dns.host_nxdomain_novel","dns.host_rare_query_type","dns.host_domain") deviation.surprise_bits>=6.0 deviation.subject!="" | stats count AS deviations, dc(deviation.relation) AS distinct_relations, max(deviation.surprise_bits) AS max_surprise, values(deviation.relation) AS relations, values(deviation.object) AS objects, min(timestamp) AS first_seen, max(timestamp) AS last_seen by deviation.subject | sort -distinct_relations, -max_surprise, deviation.subject | head 200'
   - name: web_worker_shell_spawns
     role: discovery
-    query: 'class_uid=1007 process.parent_process.name IN ("w3wp.exe","httpd","httpd.exe","apache2","nginx","nginx.exe","php-fpm","php-cgi.exe","tomcat","tomcat9.exe","java","java.exe","node","node.exe","gunicorn","uvicorn","dotnet","dotnet.exe") process.name IN ("cmd.exe","powershell.exe","pwsh.exe","sh","bash","dash","zsh","whoami","whoami.exe","net.exe","net1.exe","curl","wget","certutil.exe","nc","ncat","python","python3","perl","id","uname") | stats count, dc(process.cmd_line) AS distinct_cmds, values(process.cmd_line) AS cmds, values(actor.user.name) AS users, min(timestamp) AS first_seen, max(timestamp) AS last_seen by device.hostname, process.parent_process.name, process.name | sort -count, device.hostname | head 200'
+    query: 'class_uid=1007 activity_id=1 (process.parent_process.name IN ("w3wp.exe","httpd","httpd.exe","apache2","nginx","nginx.exe","php-fpm","php-cgi.exe","tomcat","tomcat9.exe","java","java.exe","node","node.exe","gunicorn","uvicorn","dotnet","dotnet.exe") OR actor.process.name IN ("w3wp.exe","httpd","httpd.exe","apache2","nginx","nginx.exe","php-fpm","php-cgi.exe","tomcat","tomcat9.exe","java","java.exe","node","node.exe","gunicorn","uvicorn","dotnet","dotnet.exe")) process.name IN ("cmd.exe","powershell.exe","pwsh.exe","sh","bash","dash","zsh","whoami","whoami.exe","net.exe","net1.exe","curl","curl.exe","wget","certutil.exe","nc","ncat","python","python3","perl","id","uname") | eval parent_process=if(process.parent_process.name!="", process.parent_process.name, actor.process.name) | stats count, dc(process.cmd_line) AS distinct_cmds, values(process.cmd_line) AS cmds, values(actor.user.name) AS users, min(timestamp) AS first_seen, max(timestamp) AS last_seen by device.hostname, parent_process, process.name | sort -count, device.hostname | head 200'
   - name: imds_and_oob_ssrf_probe
     role: discovery
     query: '(class_uid=4001 (dst_endpoint.ip IN ("169.254.169.254","169.254.170.2") OR dst_endpoint.port IN (1389,1099))) OR (class_uid=4003 (query.hostname=*oast* OR query.hostname=*burpcollaborator* OR query.hostname=*interact.sh* OR query.hostname=*canarytokens*)) | stats count, values(dst_endpoint.ip) AS dst_ips, values(dst_endpoint.port) AS dst_ports, values(query.hostname) AS queries, min(timestamp) AS first_seen, max(timestamp) AS last_seen by device.hostname, src_endpoint.hostname, src_endpoint.ip | sort -count | head 100'
@@ -91,12 +91,12 @@ tags:
            4001, 4002, 4003) AND (device.hostname IN (...) OR
            src_endpoint.hostname IN (...)) (never nest dataset=deviations
            inside a [...] subsearch; the hunts audit gate refuses inline
-           deviations subsearches). Inspect process.parent_process.name and
-           process.cmd_line to separate web workers (nginx, apache2, httpd,
-           php-fpm, java, tomcat, node, gunicorn, uvicorn, w3wp.exe, dotnet)
-           spawning interactive shells, interpreters, curl/wget, or recon
-           commands from habitual app helpers (convert, wkhtmltopdf, csc.exe)
-           and monitoring agents."
+           deviations subsearches). Inspect process.parent_process.name,
+           actor.process.name, and process.cmd_line to separate web workers
+           (nginx, apache2, httpd, php-fpm, java, tomcat, node, gunicorn,
+           uvicorn, w3wp.exe, dotnet) spawning interactive shells,
+           interpreters, curl/wget, or recon commands from habitual app
+           helpers (convert, wkhtmltopdf, csc.exe) and monitoring agents."
 
 /pivot: check for SSRF, cloud IMDS, JNDI/LDAP, and OOB DNS callbacks
   window: 24h

@@ -126,7 +126,7 @@ tags:
            the hunts audit gate refuses inline deviations subsearches):
 
            - For process, network, file, and registry subjects (hosts): filter
-             class_uid IN (1001, 1007, 4001, 4002, 4003) on
+             class_uid IN (1001, 1007, 4001, 4002, 4003, 201001, 201002) on
              (device.hostname IN (...) OR src_endpoint.hostname IN (...)).
            - For identity and cloud_iam subjects (users): filter
              class_uid IN (3002, 6003) on
