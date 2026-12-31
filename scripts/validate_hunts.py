@@ -193,12 +193,88 @@ def strip_quoted(q: str) -> str:
     return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', q)
 
 
+def _escaped_unmapped_key_len(rest: str, prev: str | None) -> int | None:
+    """Return length of an `unmapped.` key containing a backslash-escaped glued
+    `."..."` segment (NAN-6307), or None.
+
+    Mirrors `nanosiem-query/src/query/parser.rs::escaped_key_len` +
+    `values::field_name` (capped at 1024 chars) so `unmapped."foo\\"bar"=" /* "`
+    does not invert quote state during comment stripping.
+    """
+    if not rest.startswith("unmapped.") or (
+        prev is not None and (prev.isalnum() or prev in "_.~")
+    ):
+        return None
+    s = rest[:1024]
+    pos = len("unmapped")
+    n = len(s)
+    while pos < n and s[pos] == ".":
+        after = pos + 1
+        if after < n and s[after] == '"':
+            j = after + 1
+            seg_non_empty = False
+            closed = False
+            while j < n:
+                ch = s[j]
+                if ch == '"':
+                    closed = seg_non_empty
+                    j += 1
+                    break
+                if ch == "\\":
+                    if j + 1 >= n:
+                        break
+                    seg_non_empty = True
+                    j += 2
+                    continue
+                seg_non_empty = True
+                j += 1
+            if not closed:
+                break
+            rest_after = s[j:]
+            rest_trimmed = rest_after.lstrip()
+            followed_by_concat = rest_trimmed.startswith(".") and (
+                pos != len("unmapped")
+                or not rest_after.startswith(".")
+                or rest_after[1:].lstrip().startswith(('"', "'"))
+                or rest_after[1:].startswith("unmapped.")
+            )
+            if followed_by_concat:
+                break
+            pos = j
+            continue
+        if s[after:].lstrip().startswith(('"', "'")):
+            break
+        seg_start = after
+        j = seg_start
+        while j < n:
+            if s[j].isalnum() or s[j] == "_":
+                j += 1
+            elif s[j] == "~" and j + 1 < n and s[j + 1] in ("0", "1"):
+                j += 2
+            elif (
+                j > seg_start
+                and s[j] in ("/", "-")
+                and j + 1 < n
+                and (s[j + 1].isalpha() or s[j + 1] == "_")
+                and not s[j + 1 :].startswith("unmapped.")
+            ):
+                j += 2
+            else:
+                break
+        if j == seg_start:
+            break
+        pos = j
+    field = s[:pos]
+    return pos if ('"' in field and "\\" in field) else None
+
+
 def strip_npl_comments(q: str) -> str:
     """Strip nPL `//` line comments and `/* ... */` block comments outside quotes.
 
     Mirrors `nanosiem-query/src/query/parser.rs::strip_comments`:
+    - Steps verbatim over `unmapped."…\\"…"` keys with backslash escapes (NAN-6307).
     - Comment openers (`//`, `/*`) count only at start-of-input or after
-      whitespace, outside quotes (preserving `http://x/y` and `/path/*`).
+      whitespace, outside quotes (preserving `http://x/y`, `https://x/y`, and `/path/*`).
     - Backslashes inside `"..."` and `'...'` are literal characters (NAN-1157),
       never C-style escapes, so Windows paths like `"C:\\Temp\\"` close cleanly.
     - Each stripped comment is replaced with a single space `' '`.
@@ -207,10 +283,24 @@ def strip_npl_comments(q: str) -> str:
     in_string = False
     string_char = ""
     prev: str | None = None
+    key_end = 0
     i = 0
     n = len(q)
     while i < n:
         c = q[i]
+        if i < key_end:
+            out.append(c)
+            prev = c
+            i += 1
+            continue
+        if not in_string:
+            key_len = _escaped_unmapped_key_len(q[i:], prev)
+            if key_len is not None:
+                key_end = i + key_len
+                out.append(c)
+                prev = c
+                i += 1
+                continue
         at_boundary = prev is None or prev.isspace()
         prev = c
         if not in_string and c in ('"', "'"):
@@ -247,18 +337,25 @@ def strip_npl_comments(q: str) -> str:
     return "".join(out)
 
 
+def _has_non_leading_deviations_selector_stripped(cleaned: str) -> bool:
+    """Check an already comment-stripped nPL query for a non-leading
+    `dataset=deviations` or `dataset=deviation` selector.
+    """
+    trimmed = cleaned.strip()
+    m = LEADING_DEVIATIONS_TOKEN_RE.match(trimmed)
+    rest = trimmed[m.end() :] if m else trimmed
+    return bool(NON_LEADING_DEVIATIONS_SELECTOR_RE.search(rest))
+
+
 def has_non_leading_deviations_selector(q: str) -> bool:
     """Return True if `q` contains a non-leading `dataset=deviations` or
-    `dataset=deviation` selector after stripping nPL comments.
+    `dataset=deviation` selector after stripping nPL comments once.
 
     Mirrors `nanosiem-hunts/src/audit_gate.rs::has_non_leading_deviations_selector`
     fail-closed without quote-swallowing, closing Windows trailing-backslash
     (`"C:\\Temp\\"`), `/regex/`, and comment bypasses.
     """
-    trimmed = strip_npl_comments(q).strip()
-    m = LEADING_DEVIATIONS_TOKEN_RE.match(trimmed)
-    rest = trimmed[m.end() :] if m else trimmed
-    return bool(NON_LEADING_DEVIATIONS_SELECTOR_RE.search(rest))
+    return _has_non_leading_deviations_selector_stripped(strip_npl_comments(q))
 
 
 def check_npl_query(name: str, q: str, dataset: str) -> list[str]:
@@ -273,7 +370,7 @@ def check_npl_query(name: str, q: str, dataset: str) -> list[str]:
         problems.append(
             f"pivot `{name}` starts with a Search `dataset=` selector; set the `dataset:` field instead"
         )
-    if has_non_leading_deviations_selector(cleaned):
+    if _has_non_leading_deviations_selector_stripped(cleaned):
         problems.append(
             f"pivot `{name}` embeds inline `dataset=deviations` inside a subsearch; "
             "the hunts audit gate refuses non-leading deviations selectors — "
@@ -534,27 +631,18 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
             fail(errors, file, f"pivot `{name}` has an empty query")
         if len(q) > MAX_PIVOT_QUERY_CHARS:
             fail(errors, file, f"pivot `{name}` query exceeds {MAX_PIVOT_QUERY_CHARS} characters")
-        cleaned_npl = strip_npl_comments(q)
         sql = bool(re.match(r"\s*(select|with)\b", q, re.I))
         if sql and dataset != "signals":
             problems = [f"pivot `{name}` must be nPL (only a legacy signals pivot may be SQL)"]
         elif sql:
             problems = check_signals_query(name, q)
             print(f"WARN  {file}: pivot `{name}` is legacy SQL; author it in nPL so analysts can read it")
-        elif LEADING_DATASET_RE.match(cleaned_npl):
-            problems = [f"pivot `{name}` starts with a Search `dataset=` selector; set the `dataset:` field instead"]
-            if has_non_leading_deviations_selector(cleaned_npl):
-                problems.append(
-                    f"pivot `{name}` embeds inline `dataset=deviations` inside a subsearch; "
-                    "the hunts audit gate refuses non-leading deviations selectors — "
-                    "use a dedicated `dataset: deviations` pivot instead"
-                )
         else:
             problems = check_npl_query(name, q, dataset)
         for problem in problems:
             fail(errors, file, problem)
         if dataset == "events" and not sql:
-            for w in warn_events_query(name, cleaned_npl):
+            for w in warn_events_query(name, strip_npl_comments(q)):
                 print(f"WARN  {file}: {w}")
         scorer = p.get("scorer")
         if scorer is not None:

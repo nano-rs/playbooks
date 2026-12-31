@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_hunts as vh
+
+
+def _make_hunt_doc(query: str, name: str = "test_pivot") -> str:
+    return f"""---
+kind: hunt
+title: "Test Hunt"
+subtitle: "Sub"
+category: endpoint
+hypothesis: "Test hypothesis."
+pivots:
+  - name: {name}
+    role: discovery
+    query: {json.dumps(query)}
+---
+# Test Hunt
+
+/query: seed
+  note: "seed"
+"""
 
 
 class StripNplCommentsTests(unittest.TestCase):
@@ -22,11 +42,25 @@ class StripNplCommentsTests(unittest.TestCase):
             vh.strip_npl_comments("// line comment\nclass_uid=1007 /* mid */ | stats count"),
             " \nclass_uid=1007   | stats count",
         )
-
-    def test_preserves_urls_globs_and_quoted_strings_with_literal_backslashes(self) -> None:
+        # Adjacent block/line comments with no whitespace between them leave the
+        # second comment unstripped on a single pass (matching parser.rs).
         self.assertEqual(
-            vh.strip_npl_comments('http_request.url.url_string=http://example.com/path/*'),
-            'http_request.url.url_string=http://example.com/path/*',
+            vh.strip_npl_comments("/* a *//* b */ dataset=deviations | stats count"),
+            " /* b */ dataset=deviations | stats count",
+        )
+        self.assertEqual(
+            vh.strip_npl_comments("/* a */// b\ndataset=deviations | stats count"),
+            " // b\ndataset=deviations | stats count",
+        )
+
+    def test_preserves_urls_globs_escaped_unmapped_keys_and_literal_backslashes(self) -> None:
+        self.assertEqual(
+            vh.strip_npl_comments("http_request.url.url_string=http://example.com/path/*"),
+            "http_request.url.url_string=http://example.com/path/*",
+        )
+        self.assertEqual(
+            vh.strip_npl_comments("http_request.url.url_string=https://example.com/path/*"),
+            "http_request.url.url_string=https://example.com/path/*",
         )
         self.assertEqual(
             vh.strip_npl_comments('message="/* keep */ // keep"'),
@@ -38,6 +72,14 @@ class StripNplCommentsTests(unittest.TestCase):
             vh.strip_npl_comments(r'process.file.path="C:\Temp\" /* drop */ | stats count'),
             r'process.file.path="C:\Temp\"   | stats count',
         )
+        # NAN-6307: glued `unmapped."foo\"bar"` keys step over `\"` verbatim so
+        # subsequent quoted values (`" /* "`, `" // "`) do not invert quote state.
+        for q in (
+            'unmapped."foo\\"bar"=" /* " device.hostname IN [dataset=deviations | return deviation.subject]',
+            'unmapped."foo\\"bar"=" // " device.hostname IN [dataset=deviations | return deviation.subject]',
+        ):
+            with self.subTest(query=q):
+                self.assertEqual(vh.strip_npl_comments(q), q)
 
 
 class NonLeadingDeviationsSelectorTests(unittest.TestCase):
@@ -62,6 +104,13 @@ class NonLeadingDeviationsSelectorTests(unittest.TestCase):
             # Comments before/around inline subsearch:
             'class_uid=1007 /* note */ device.hostname IN [dataset=deviations | return deviation.subject]',
             'class_uid=1007 // note\ndevice.hostname IN [dataset=deviations | return deviation.subject]',
+            # Single-pass comment stripping parity (no double-strip bypass):
+            '/* a *//* b */ dataset=deviations | stats count',
+            '/* a */// b\ndataset=deviations | stats count',
+            'class_uid=1007 /* a *//* unclosed\ndevice.hostname IN [dataset=deviations | return deviation.subject]',
+            # NAN-6307 unmapped escaped-key parity (no quote-state inversion):
+            'unmapped."foo\\"bar"=" /* " device.hostname IN [dataset=deviations | return deviation.subject]',
+            'unmapped."foo\\"bar"=" // " device.hostname IN [dataset=deviations | return deviation.subject]',
             # Exact fail-closed parity with nanosiem-hunts/src/audit_gate.rs:
             'class_uid=1007 message="foo dataset=deviations bar"',
             'class_uid=1007 message="escaped \\" dataset=deviations still quoted"',
@@ -121,51 +170,29 @@ class NonLeadingDeviationsSelectorTests(unittest.TestCase):
                     problems,
                 )
 
-    def test_check_file_rejects_inline_and_commented_leading_deviations(self) -> None:
-        inline_doc = """---
-kind: hunt
-title: "Test Hunt"
-subtitle: "Sub"
-category: endpoint
-hypothesis: "Test hypothesis."
-pivots:
-  - name: bad_subsearch
-    role: discovery
-    query: 'class_uid=1007 device.hostname IN [dataset=deviations deviation.surprise_bits>=6.0 | return deviation.subject] | head 50'
----
-# Test Hunt
-
-/query: seed
-  note: "seed"
-"""
-        leading_doc = """---
-kind: hunt
-title: "Test Hunt"
-subtitle: "Sub"
-category: endpoint
-hypothesis: "Test hypothesis."
-pivots:
-  - name: bad_leading
-    role: discovery
-    query: '/* c */dataset = deviations | stats count'
----
-# Test Hunt
-
-/query: seed
-  note: "seed"
-"""
+    def test_check_file_rejects_inline_comment_and_unmapped_bypass_cases(self) -> None:
+        inline_cases = [
+            'class_uid=1007 device.hostname IN [dataset=deviations deviation.surprise_bits>=6.0 | return deviation.subject] | head 50',
+            '/* a *//* b */ dataset=deviations | stats count',
+            '/* a */// b\ndataset=deviations | stats count',
+            'class_uid=1007 /* a *//* unclosed\ndevice.hostname IN [dataset=deviations | return deviation.subject]',
+            'unmapped."foo\\"bar"=" /* " device.hostname IN [dataset=deviations | return deviation.subject]',
+            'unmapped."foo\\"bar"=" // " device.hostname IN [dataset=deviations | return deviation.subject]',
+        ]
         with tempfile.TemporaryDirectory() as tmp:
-            p1 = Path(tmp) / "inline.md"
-            p1.write_text(inline_doc, encoding="utf-8")
-            e1: list[str] = []
-            vh.check_file(p1, e1)
-            self.assertTrue(any("inline `dataset=deviations`" in e for e in e1), e1)
+            for idx, q in enumerate(inline_cases):
+                with self.subTest(case=idx, query=q):
+                    p = Path(tmp) / f"inline_{idx}.md"
+                    p.write_text(_make_hunt_doc(q, f"bad_{idx}"), encoding="utf-8")
+                    errs: list[str] = []
+                    vh.check_file(p, errs)
+                    self.assertTrue(any("inline `dataset=deviations`" in e for e in errs), errs)
 
-            p2 = Path(tmp) / "leading.md"
-            p2.write_text(leading_doc, encoding="utf-8")
-            e2: list[str] = []
-            vh.check_file(p2, e2)
-            self.assertTrue(any("starts with a Search `dataset=` selector" in e for e in e2), e2)
+            p_lead = Path(tmp) / "leading.md"
+            p_lead.write_text(_make_hunt_doc("/* c */dataset = deviations | stats count", "bad_leading"), encoding="utf-8")
+            e_lead: list[str] = []
+            vh.check_file(p_lead, e_lead)
+            self.assertTrue(any("starts with a Search `dataset=` selector" in e for e in e_lead), e_lead)
 
 
 if __name__ == "__main__":
