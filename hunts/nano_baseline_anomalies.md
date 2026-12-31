@@ -47,12 +47,6 @@ pivots:
     role: discovery
     dataset: deviations
     query: 'deviation.shadow=false deviation.parser_quarantined=false deviation.surprise_bits>=8.0 deviation.active_days>=7 deviation.subject!="" | table timestamp, deviation.family, deviation.relation, deviation.subject, deviation.object, deviation.surprise_bits, deviation.observed, deviation.expected, deviation.peer_expected, deviation.active_days, deviation.coverage, deviation.origin_source_type | sort -deviation.surprise_bits, -timestamp | head 200'
-  - name: corroborating_host_events
-    role: discovery
-    query: 'class_uid IN (1001, 1007, 4001, 4002, 4003) device.hostname IN [dataset=deviations deviation.shadow=false deviation.parser_quarantined=false deviation.family IN ("process","network","file","registry") deviation.surprise_bits>=6.0 deviation.subject!="" | stats dc(deviation.family) AS families, max(deviation.surprise_bits) AS max_surprise by deviation.subject | where families>=2 OR max_surprise>=8.0 | sort -families, -max_surprise, deviation.subject | head 10 | return deviation.subject] | table id, timestamp, source_type, class_uid, device.hostname, actor.user.name, src_endpoint.ip, dst_endpoint.ip, dst_endpoint.port, process.parent_process.name, process.name, process.cmd_line, query.hostname, file.path | sort -timestamp | head 200'
-  - name: corroborating_identity_events
-    role: discovery
-    query: 'class_uid IN (3002, 6003) (user.name IN [dataset=deviations deviation.shadow=false deviation.parser_quarantined=false deviation.family IN ("identity","cloud_iam") deviation.surprise_bits>=6.0 deviation.subject!="" | stats dc(deviation.family) AS families, max(deviation.surprise_bits) AS max_surprise by deviation.subject | where families>=2 OR max_surprise>=8.0 | sort -families, -max_surprise, deviation.subject | head 10 | return deviation.subject] OR actor.user.name IN [dataset=deviations deviation.shadow=false deviation.parser_quarantined=false deviation.family IN ("identity","cloud_iam") deviation.surprise_bits>=6.0 deviation.subject!="" | stats dc(deviation.family) AS families, max(deviation.surprise_bits) AS max_surprise by deviation.subject | where families>=2 OR max_surprise>=8.0 | sort -families, -max_surprise, deviation.subject | head 10 | return deviation.subject]) | table id, timestamp, source_type, class_uid, user.name, actor.user.name, src_endpoint.ip, api.operation, resources.name, status_id | sort -timestamp | head 200'
 
 budget:
   max_turns: 45
@@ -120,12 +114,25 @@ tags:
 ## Pivot back to raw OCSF events
 
 /pivot: inspect the raw OCSF telemetry underneath top anomalous subjects
+  window: 24h
+  from:   events
   note:   "REQUIRED before emitting a lead. A class_uid 2099 deviation row is
            a statistical summary, not raw evidence, and lead corroboration
-           extracts entities from raw OCSF event rows (dataset=events).
-           corroborating_host_events and corroborating_identity_events pull
-           the matching process, file, network, DNS, auth, and cloud API rows
-           for the top ten anomalous subjects.
+           extracts entities from raw OCSF event rows (dataset=events). Take
+           the top anomalous deviation.subject values returned by
+           multi_family_subjects, privileged_high_surprise, and
+           novel_baseline_tail and query dataset=events directly for those
+           subjects (never nest dataset=deviations inside a [...] subsearch;
+           the hunts audit gate refuses inline deviations subsearches):
+
+           - For process, network, file, and registry subjects (hosts): filter
+             class_uid IN (1001, 1007, 4001, 4002, 4003) on
+             (device.hostname IN (...) OR src_endpoint.hostname IN (...)).
+           - For identity and cloud_iam subjects (users): filter
+             class_uid IN (3002, 6003) on
+             (user.name IN (...) OR actor.user.name IN (...)).
+           - For source-IP subjects: filter the relevant class_uid on
+             src_endpoint.ip IN (...).
 
            Verify what actually happened in sequence: did a new ASN login
            precede IAM enumeration? Did a novel child process precede an

@@ -19,6 +19,9 @@ never run, fails the pull request instead:
     legacy SQL `dataset: signals` query obeys the guarded-SQL shape;
   * events pivots use OCSF field names, never the legacy UDM ones;
   * deviations pivots never reference queue-relative fields (rank / priority_score);
+  * no pivot embeds a non-leading `dataset=deviations` / `dataset=deviation`
+    selector inside a subsearch (the hunts audit gate refuses inline deviations
+    subsearches fail-closed);
   * risk_weight 1..10 and default_severity a known value; no `enabled` or
     `escalation_mode` (both are decisions made in the product).
 
@@ -92,6 +95,14 @@ UDM_FIELDS = {
 FIELD_TOKEN_RE = re.compile(r"(?<![\w.`\"'])([a-z_][a-z0-9_]*)(?=\s*(=|!=|<|>|\bIN\b|\bby\b|,|\)|\||$))", re.I)
 DOTTED_FIELD_TOKEN_RE = re.compile(
     r"(?<![\w.`\"'])([a-z_][a-z0-9_.]*)(?=\s*(=|!=|<|>|\bIN\b|\bby\b|,|\)|\||$))",
+    re.I,
+)
+# Matches quoted string literals (ignored via group 1 == None) OR any
+# non-leading `dataset=deviations` / `dataset=deviation` selector (unquoted or
+# value-quoted), mirroring nanosiem-hunts/src/audit_gate.rs fail-closed rules.
+NON_LEADING_DEVIATIONS_SELECTOR_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
+    r'|(?<=[\s(\[])(dataset\s*=\s*(?:"deviations?"|\'deviations?\'|deviations?))(?=$|[\s|)\]])',
     re.I,
 )
 
@@ -175,6 +186,18 @@ def strip_quoted(q: str) -> str:
     return re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', '""', q)
 
 
+def has_non_leading_deviations_selector(q: str) -> bool:
+    """Return True if `q` contains a non-leading `dataset=deviations` or
+    `dataset=deviation` token outside quoted string literals.
+
+    Mirrors `nanosiem-hunts/src/audit_gate.rs::has_non_leading_deviations_selector`:
+    handles unquoted, double-quoted, and single-quoted dataset values while
+    ignoring `dataset=deviations` occurrences inside quoted string literals.
+    """
+    trimmed = q.lstrip()
+    return any(m.group(1) for m in NON_LEADING_DEVIATIONS_SELECTOR_RE.finditer(trimmed))
+
+
 def check_npl_query(name: str, q: str, dataset: str) -> list[str]:
     if dataset == "events":
         problems = check_events_query(name, q)
@@ -182,6 +205,12 @@ def check_npl_query(name: str, q: str, dataset: str) -> list[str]:
         problems = check_deviations_query(name, q)
     else:
         problems = []
+    if has_non_leading_deviations_selector(q):
+        problems.append(
+            f"pivot `{name}` embeds inline `dataset=deviations` inside a subsearch; "
+            "the hunts audit gate refuses non-leading deviations selectors — "
+            "use a dedicated `dataset: deviations` pivot instead"
+        )
     search = strip_quoted(q)
     # `where a=b` compares field a with the TEXT "b": two-field compares go in eval.
     for m in re.finditer(r"\|\s*where\s+([^|]+)", search, re.I):
@@ -443,7 +472,7 @@ def check_file(path: Path, errors: list[str]) -> list[dict]:
         elif sql:
             problems = check_signals_query(name, q)
             print(f"WARN  {file}: pivot `{name}` is legacy SQL; author it in nPL so analysts can read it")
-        elif re.match(r"\s*dataset=", q, re.I):
+        elif re.match(r"\s*dataset\s*=", q, re.I):
             problems = [f"pivot `{name}` starts with a Search `dataset=` selector; set the `dataset:` field instead"]
         else:
             problems = check_npl_query(name, q, dataset)

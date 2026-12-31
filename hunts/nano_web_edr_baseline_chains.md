@@ -40,9 +40,9 @@ pivots:
     role: discovery
     dataset: deviations
     query: 'deviation.parser_quarantined=false deviation.relation IN ("network.host_destination","network.process_destination","network.host_external_port","network.host_internal_lateral","dns.host_nxdomain_novel","dns.host_rare_query_type","dns.host_domain") deviation.surprise_bits>=6.0 deviation.subject!="" | stats count AS deviations, dc(deviation.relation) AS distinct_relations, max(deviation.surprise_bits) AS max_surprise, values(deviation.relation) AS relations, values(deviation.object) AS objects, min(timestamp) AS first_seen, max(timestamp) AS last_seen by deviation.subject | sort -distinct_relations, -max_surprise, deviation.subject | head 200'
-  - name: web_host_multi_stage_events
+  - name: web_worker_shell_spawns
     role: discovery
-    query: 'class_uid IN (1007, 4001, 4002, 4003) (device.hostname IN [dataset=deviations deviation.parser_quarantined=false deviation.relation IN ("process.host_parent_child","process.host_process","process.host_cmdline_skeleton","process.web_child","network.host_destination","network.process_destination","network.host_external_port","dns.host_nxdomain_novel","dns.host_domain") deviation.surprise_bits>=6.0 deviation.subject!="" | stats dc(deviation.family) AS families, max(deviation.surprise_bits) AS max_surprise by deviation.subject | sort -families, -max_surprise, deviation.subject | head 10 | return deviation.subject] OR src_endpoint.hostname IN [dataset=deviations deviation.parser_quarantined=false deviation.relation IN ("network.host_destination","network.process_destination","network.host_external_port","dns.host_nxdomain_novel","dns.host_domain") deviation.surprise_bits>=6.0 deviation.subject!="" | stats max(deviation.surprise_bits) AS max_surprise by deviation.subject | sort -max_surprise, deviation.subject | head 10 | return deviation.subject]) | table id, timestamp, source_type, class_uid, device.hostname, src_endpoint.hostname, src_endpoint.ip, dst_endpoint.ip, dst_endpoint.port, process.parent_process.name, process.name, process.cmd_line, query.hostname, http_request.url.url_string, http_response.code | sort -timestamp | head 200'
+    query: 'class_uid=1007 process.parent_process.name IN ("w3wp.exe","httpd","httpd.exe","apache2","nginx","nginx.exe","php-fpm","php-cgi.exe","tomcat","tomcat9.exe","java","java.exe","node","node.exe","gunicorn","uvicorn","dotnet","dotnet.exe") process.name IN ("cmd.exe","powershell.exe","pwsh.exe","sh","bash","dash","zsh","whoami","whoami.exe","net.exe","net1.exe","curl","wget","certutil.exe","nc","ncat","python","python3","perl","id","uname") | stats count, dc(process.cmd_line) AS distinct_cmds, values(process.cmd_line) AS cmds, values(actor.user.name) AS users, min(timestamp) AS first_seen, max(timestamp) AS last_seen by device.hostname, process.parent_process.name, process.name | sort -count, device.hostname | head 200'
   - name: imds_and_oob_ssrf_probe
     role: discovery
     query: '(class_uid=4001 (dst_endpoint.ip IN ("169.254.169.254","169.254.170.2") OR dst_endpoint.port IN (1389,1099))) OR (class_uid=4003 (query.hostname=*oast* OR query.hostname=*burpcollaborator* OR query.hostname=*interact.sh* OR query.hostname=*canarytokens*)) | stats count, values(dst_endpoint.ip) AS dst_ips, values(dst_endpoint.port) AS dst_ports, values(query.hostname) AS queries, min(timestamp) AS first_seen, max(timestamp) AS last_seen by device.hostname, src_endpoint.hostname, src_endpoint.ip | sort -count | head 100'
@@ -81,16 +81,22 @@ tags:
 
 ## Reconstruct the host process and SSRF chain in raw telemetry
 
-/pivot: verify web-worker parent-child lineage in class_uid=1007
+/pivot: verify web-worker parent-child lineage and host timeline in raw events
   window: 24h
   from:   events
-  note:   "web_host_multi_stage_events pulls raw class_uid IN (1007, 4001,
-           4002, 4003) telemetry for the top anomalous hosts. Inspect
-           process.parent_process.name and process.cmd_line to separate web
-           workers (nginx, apache2, httpd, php-fpm, java, tomcat, node,
-           gunicorn, uvicorn, w3wp.exe, dotnet) spawning interactive shells,
-           interpreters, curl/wget, or recon commands from habitual app
-           helpers (convert, wkhtmltopdf, csc.exe) and monitoring agents."
+  note:   "Take the top anomalous deviation.subject hostnames returned by
+           web_process_deviations and novel_egress_and_dns_callbacks,
+           cross-reference them with web_worker_shell_spawns, and query
+           dataset=events directly for those hosts with class_uid IN (1007,
+           4001, 4002, 4003) AND (device.hostname IN (...) OR
+           src_endpoint.hostname IN (...)) (never nest dataset=deviations
+           inside a [...] subsearch; the hunts audit gate refuses inline
+           deviations subsearches). Inspect process.parent_process.name and
+           process.cmd_line to separate web workers (nginx, apache2, httpd,
+           php-fpm, java, tomcat, node, gunicorn, uvicorn, w3wp.exe, dotnet)
+           spawning interactive shells, interpreters, curl/wget, or recon
+           commands from habitual app helpers (convert, wkhtmltopdf, csc.exe)
+           and monitoring agents."
 
 /pivot: check for SSRF, cloud IMDS, JNDI/LDAP, and OOB DNS callbacks
   window: 24h
@@ -98,10 +104,10 @@ tags:
   note:   "imds_and_oob_ssrf_probe surfaces direct cloud metadata requests
            (169.254.169.254, 169.254.170.2), JNDI/RMI callbacks (ports 1389
            and 1099), and known OAST/Collaborator/Canary DNS lookups. Join
-           those timestamps against web_host_multi_stage_events: a web-worker
-           process connecting to IMDS or a unique high-entropy domain with
-           fleet prevalence of 1 is a strong SSRF or blind-RCE chain even
-           with zero WAF telemetry."
+           those timestamps against the raw dataset=events host timeline and
+           web_worker_shell_spawns: a web-worker process connecting to IMDS or
+           a unique high-entropy domain with fleet prevalence of 1 is a strong
+           SSRF or blind-RCE chain even with zero WAF telemetry."
 
 /pivot: correlate optional edge HTTP logs by tight causal lag when present
   note:   "If class_uid=4002 CDN/WAF/proxy logs exist, check non-blocked

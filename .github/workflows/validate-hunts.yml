@@ -38,6 +38,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml==6.0.2
+      - name: Run hunt validator unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
       - name: Validate hunt frontmatter, leads, and pivots
         run: python3 scripts/validate_hunts.py hunts
       - name: Validate response playbooks
